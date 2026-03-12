@@ -99,7 +99,7 @@ namespace ProjetBank.Controllers
                 // Génération d'un faux IBAN pour le test
                 Iban = "FR76" + new Random().Next(1000, 9999) + new Random().Next(1000, 9999) + "0001"
             };
-
+             
             _context.Accounts.Add(defaultAccount);
 
             // 4. Sauvegarde globale en base de données

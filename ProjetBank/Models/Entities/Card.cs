@@ -9,6 +9,6 @@
         public decimal MonthlyLimit { get; set; }
         public DateTime CreatedAt { get; set; } = DateTime.Now;
 
-        public virtual Account Account { get; set; } = null!;
+        public virtual Account? Account { get; set; } = null!;
     }
 }

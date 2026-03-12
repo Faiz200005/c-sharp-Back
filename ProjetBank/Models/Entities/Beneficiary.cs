@@ -9,6 +9,6 @@
         public DateTime CreatedAt { get; set; } = DateTime.Now;
 
         // Relation : Le bénéficiaire appartient à un utilisateur
-        public virtual User User { get; set; } = null!;
+        public virtual User? User { get; set; } = null!;
     }
 }
