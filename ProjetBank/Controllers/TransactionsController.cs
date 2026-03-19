@@ -2,11 +2,11 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using ProjetBank.Data;
 using ProjetBank.Models.Entities;
+using ProjetBank.Models.Enums;
 
 namespace ProjetBank.Controllers
 {
@@ -25,32 +25,69 @@ namespace ProjetBank.Controllers
         [HttpGet]
         public async Task<ActionResult<IEnumerable<Transaction>>> GetTransactions()
         {
-            return await _context.Transactions.ToListAsync();
+            return await _context.Transactions
+                .Include(t => t.FromAccount)
+                .Include(t => t.ToAccount)
+                .OrderByDescending(t => t.CreatedAt)
+                .ToListAsync();
         }
 
-        // GET: api/Transactions/5
+        // GET: api/Transactions/{id}
         [HttpGet("{id}")]
         public async Task<ActionResult<Transaction>> GetTransaction(Guid id)
         {
-            var transaction = await _context.Transactions.FindAsync(id);
-            if (transaction == null) return NotFound();
+            var transaction = await _context.Transactions
+                .Include(t => t.FromAccount)
+                .Include(t => t.ToAccount)
+                .FirstOrDefaultAsync(t => t.Id == id);
+
+            if (transaction == null)
+            {
+                return NotFound("Transaction introuvable.");
+            }
+
             return transaction;
         }
 
-        // POST: api/Transactions (LE VIREMENT AVEC NOTIFICATION ET TAUX DE CHANGE)
+        // POST: api/Transactions
         [HttpPost]
-        public async Task<ActionResult<Transaction>> PostTransaction(Transaction transaction)
+        public async Task<IActionResult> PostTransaction(Transaction transaction)
         {
             using var dbTransaction = await _context.Database.BeginTransactionAsync();
 
             try
             {
-                var fromAccount = await _context.Accounts.FindAsync(transaction.FromAccountId);
-                var toAccount = await _context.Accounts.FindAsync(transaction.ToAccountId);
-
-                if (fromAccount == null || toAccount == null)
+                if (transaction == null)
                 {
-                    return BadRequest("L'un des comptes est introuvable.");
+                    return BadRequest("Transaction invalide.");
+                }
+
+                if (transaction.Amount <= 0)
+                {
+                    return BadRequest("Le montant doit être supérieur à 0.");
+                }
+
+                var fromAccount = await _context.Accounts
+                    .Include(a => a.User)
+                    .FirstOrDefaultAsync(a => a.Id == transaction.FromAccountId);
+
+                var toAccount = await _context.Accounts
+                    .Include(a => a.User)
+                    .FirstOrDefaultAsync(a => a.Id == transaction.ToAccountId);
+
+                if (fromAccount == null)
+                {
+                    return BadRequest("Le compte émetteur est introuvable.");
+                }
+
+                if (toAccount == null)
+                {
+                    return BadRequest("Le compte destinataire est introuvable.");
+                }
+
+                if (fromAccount.Id == toAccount.Id)
+                {
+                    return BadRequest("Impossible d'effectuer un virement vers le même compte.");
                 }
 
                 if (fromAccount.Balance < transaction.Amount)
@@ -58,13 +95,15 @@ namespace ProjetBank.Controllers
                     return BadRequest("Solde insuffisant pour effectuer ce virement.");
                 }
 
-                // --- LOGIQUE DE TAUX DE CHANGE ---
                 decimal amountToCredit = transaction.Amount;
 
+                // Gestion du taux de change si devises différentes
                 if (fromAccount.Currency != toAccount.Currency)
                 {
                     var exchangeRate = await _context.ExchangeRates
-                        .FirstOrDefaultAsync(r => r.FromCurrency == fromAccount.Currency && r.ToCurrency == toAccount.Currency);
+                        .FirstOrDefaultAsync(r =>
+                            r.FromCurrency == fromAccount.Currency &&
+                            r.ToCurrency == toAccount.Currency);
 
                     if (exchangeRate == null)
                     {
@@ -73,18 +112,26 @@ namespace ProjetBank.Controllers
 
                     amountToCredit = transaction.Amount * exchangeRate.Rate;
                 }
-                // ---------------------------------
 
-                // Effectuer le mouvement d'argent
+                // Débit / crédit
                 fromAccount.Balance -= transaction.Amount;
                 toAccount.Balance += amountToCredit;
 
-                // Enregistrer la transaction
+                // Compléter la transaction côté serveur
                 transaction.Id = Guid.NewGuid();
                 transaction.CreatedAt = DateTime.Now;
+                transaction.Currency = fromAccount.Currency;
+                transaction.Type = TransactionType.Transfer;
+                transaction.Status = TransactionStatus.Completed;
+
+                if (string.IsNullOrWhiteSpace(transaction.Label))
+                {
+                    transaction.Label = "Virement bancaire";
+                }
+
                 _context.Transactions.Add(transaction);
 
-                // --- LOGIQUE DE NOTIFICATION ---
+                // Notification au destinataire
                 var notification = new Notification
                 {
                     Id = Guid.NewGuid(),
@@ -93,13 +140,25 @@ namespace ProjetBank.Controllers
                     CreatedAt = DateTime.Now,
                     IsRead = false
                 };
+
                 _context.Notifications.Add(notification);
-                // --------------------------------------------
 
                 await _context.SaveChangesAsync();
                 await dbTransaction.CommitAsync();
 
-                return CreatedAtAction("GetTransaction", new { id = transaction.Id }, transaction);
+                return Ok(new
+                {
+                    message = "Virement effectué avec succès.",
+                    transactionId = transaction.Id,
+                    fromAccountId = fromAccount.Id,
+                    toAccountId = toAccount.Id,
+                    senderEmail = fromAccount.User?.Email,
+                    receiverEmail = toAccount.User?.Email,
+                    debitedAmount = transaction.Amount,
+                    creditedAmount = amountToCredit,
+                    newSenderBalance = fromAccount.Balance,
+                    newReceiverBalance = toAccount.Balance
+                });
             }
             catch (Exception ex)
             {
@@ -108,7 +167,7 @@ namespace ProjetBank.Controllers
             }
         }
 
-        // GET: api/Transactions/History/5
+        // GET: api/Transactions/History/{accountId}
         [HttpGet("History/{accountId}")]
         public async Task<ActionResult<IEnumerable<Transaction>>> GetTransactionHistory(Guid accountId)
         {
@@ -125,14 +184,20 @@ namespace ProjetBank.Controllers
             return Ok(history);
         }
 
+        // DELETE: api/Transactions/{id}
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteTransaction(Guid id)
         {
             var transaction = await _context.Transactions.FindAsync(id);
-            if (transaction == null) return NotFound();
+
+            if (transaction == null)
+            {
+                return NotFound();
+            }
 
             _context.Transactions.Remove(transaction);
             await _context.SaveChangesAsync();
+
             return NoContent();
         }
 
